@@ -24,6 +24,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include <math.h>
+#include "uart_cmd.h"
 #ifndef M_PI
 #define M_PI 3.14159265358979323846f
 #endif
@@ -127,6 +128,10 @@ void MoveMouseHuman(int16_t targetX, int16_t targetY) {
         myMouse.x = (int8_t)(currentPosX - prevPosX);
         myMouse.y = (int8_t)(currentPosY - prevPosY);
 
+        // Carry any buttons currently held via UART (D/U commands) so a
+        // drag works: e.g. "D 1" then "H 200 100" then "U 1".
+        myMouse.buttons = UartCmd_Buttons();
+
         // Add Micro-Jitter (random -1 to 1 shift)
         if (GetRandom(0, 10) > 8) {
             myMouse.x += (int8_t)GetRandom(0, 2) - 1;
@@ -191,6 +196,11 @@ int main(void)
   DWT->CYCCNT = 0;
   DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
   SeedRandom();
+
+  /* Bring up USART1 (PA9 TX / PA10 RX, 115200 8N1) for the remote command
+   * interface. Safe to call before USB enumerates — the parser only fires
+   * HID reports once we drop into the main loop below. */
+  UartCmd_Init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -206,12 +216,23 @@ int main(void)
 
   /* Direction toggle so the cursor bounces back and forth instead of
    * walking off the right side of the screen forever. */
-  int8_t direction = 1;
+  int8_t   direction        = 1;
+  uint32_t last_auto_tick   = HAL_GetTick();
+  uint32_t next_auto_delay  = GetRandom(700, 1500);
 
   while (1)
   {
-      /* PA0 button (active-low) — if pressed, do an immediate move and
-       * skip the auto-trigger this iteration. */
+      /* Pump the UART command parser. Commands fire HID reports inline
+       * (M, L, R, C, D, U, Z, W) or invoke MoveMouseHuman (H). */
+      UartCmd_Poll();
+
+      /* Reprint the welcome banner every ~1.5 s until the host says
+       * something — so opening PuTTY mid-session shows a prompt without
+       * needing to reset the board. */
+      UartCmd_Announce();
+
+      /* PA0 button (active-low) — manual demo trigger; same behaviour
+       * as before remote control existed. */
       if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_RESET) {
           MoveMouseHuman(300 * direction, 100 * direction);
           direction = -direction;
@@ -219,15 +240,19 @@ int main(void)
           continue;
       }
 
-      /* Auto-trigger: random-length move in the current direction, then
-       * flip so the cursor returns toward where it came from next time. */
-      int16_t dx = (int16_t)GetRandom(120, 260) * direction;
-      int16_t dy = (int16_t)GetRandom(40, 120) * direction;
-      MoveMouseHuman(dx, dy);
-      direction = -direction;
-
-      /* Random idle pause (700–1500 ms) between moves */
-      HAL_Delay(GetRandom(700, 1500));
+      /* Autowalk demo. OFF after reset — enable from the host with the
+       * 'A' command. Uses a non-blocking pacer so UART stays responsive. */
+      if (UartCmd_AutoWalkEnabled()) {
+          uint32_t now = HAL_GetTick();
+          if ((now - last_auto_tick) >= next_auto_delay) {
+              int16_t dx = (int16_t)GetRandom(120, 260) * direction;
+              int16_t dy = (int16_t)GetRandom(40, 120) * direction;
+              MoveMouseHuman(dx, dy);
+              direction = -direction;
+              last_auto_tick   = HAL_GetTick();
+              next_auto_delay  = GetRandom(700, 1500);
+          }
+      }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

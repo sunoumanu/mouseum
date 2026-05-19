@@ -22,6 +22,7 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "uart_cmd.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -214,4 +215,19 @@ void OTG_FS_IRQHandler(void)
 
 /* USER CODE BEGIN 1 */
 
+/**
+  * @brief USART1 RX interrupt — push each received byte into the command
+  *        ring buffer. Reading DR clears RXNE; we also drain DR on overrun
+  *        (ORE) so a slow consumer doesn't permanently jam the line.
+  */
+void USART1_IRQHandler(void)
+{
+    uint32_t sr = USART1->SR;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
+        uint8_t b = (uint8_t)(USART1->DR & 0xFFU);
+        if (sr & USART_SR_RXNE) {
+            UartCmd_OnRxByte(b);
+        }
+    }
+}
 /* USER CODE END 1 */
